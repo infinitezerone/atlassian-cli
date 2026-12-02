@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::error::AppError;
 
 /// 统一 HTTP 客户端: 封装 3 次指数退避重试 (reqwest-retry)、5s 建连超时、Bearer Token 认证与 URL Query 编码抽象
+#[derive(Clone)]
 pub struct HttpClient {
     client: ClientWithMiddleware,
     raw_client: Client,
@@ -122,6 +123,19 @@ impl HttpClient {
         let res = self.raw_client.put(&url).json(&body).send().await?;
         let out = Self::parse(res).await?;
         crate::audit::append("PUT", path, "ok", Some(&body), false);
+        Ok(out)
+    }
+
+    /// 发起无请求体的 PUT 请求 (适用于无需 JSON Body 的状态切换或表态接口)
+    pub async fn put_empty(&self, path: &str) -> Result<Value, AppError> {
+        if let Some(matched) = crate::idempotency::check("PUT", path, None) {
+            crate::audit::append("PUT", path, "replayed", None, true);
+            return Ok(crate::idempotency::replay_response(&matched));
+        }
+        let url = self.url(path);
+        let res = self.raw_client.put(&url).send().await?;
+        let out = Self::parse(res).await?;
+        crate::audit::append("PUT", path, "ok", None, false);
         Ok(out)
     }
 

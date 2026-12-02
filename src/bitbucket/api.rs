@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
 
 use super::cli::{
-    CommentDeletePrArgs, CommentPrArgs, CommentUpdatePrArgs, CreatePrArgs, DiffPrArgs, GetPrArgs,
-    ListPrsArgs, UpdatePrArgs,
+    CommentDeletePrArgs, CommentPrArgs, CommentReactPrArgs, CommentUpdatePrArgs, CreatePrArgs,
+    DiffPrArgs, GetPrArgs, ListPrsArgs, UpdatePrArgs,
 };
 use crate::error::AppError;
 use crate::http::HttpClient;
@@ -471,46 +471,90 @@ impl Bitbucket {
     }
 
     /// GET /rest/api/1.0/projects/{p}/repos/{r}/pull-requests/{id}/activities
+    /// 并对每条顶层评论并发拉取 /comments/{cid} 以展开完整嵌套回复树
     pub async fn get_pr_comments(&self, a: &GetPrArgs) -> Result<Value, AppError> {
         let (project, repo, pr_id) = parse_bitbucket_pr(&a.id_or_url, a.project.as_deref(), a.repo.as_deref())?;
-        let path = format!(
+        let activities_path = format!(
             "/rest/api/1.0/projects/{}/repos/{}/pull-requests/{}/activities",
             urlencoding::encode(&project),
             urlencoding::encode(&repo),
             urlencoding::encode(&pr_id)
         );
-        let raw = self
-            .http
-            .get_with_query(&path, &[("limit", "100")])
-            .await?;
 
-        let comments = raw["values"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter(|act| act["action"].as_str() == Some("COMMENTED"))
-                    .map(|act| {
-                        let c = &act["comment"];
-                        let anchor = &act["commentAnchor"];
-                        json!({
-                            "id": c["id"],
-                            "version": c["version"],
-                            "author": c["author"]["displayName"],
-                            "text": c["text"],
-                            "created": c["createdDate"],
-                            "file_path": anchor["path"].as_str(),
-                            "line": anchor["line"],
-                        })
-                    })
-                    .collect::<Vec<_>>()
+        let mut comment_activities: Vec<Value> = Vec::new();
+        let mut start: usize = 0;
+        for _ in 0..10 {
+            let start_str = start.to_string();
+            let raw = self
+                .http
+                .get_with_query(&activities_path, &[("limit", "100"), ("start", &start_str)])
+                .await?;
+
+            if let Some(arr) = raw["values"].as_array() {
+                for act in arr {
+                    if act["action"].as_str() == Some("COMMENTED") {
+                        comment_activities.push(act.clone());
+                    }
+                }
+            }
+
+            if raw["isLastPage"].as_bool().unwrap_or(true) {
+                break;
+            }
+            match raw["nextPageStart"].as_u64() {
+                Some(next) if (next as usize) > start => start = next as usize,
+                _ => break,
+            }
+        }
+
+        // 并发逐条拉取 /comments/{cid} 获取完整子回复树 (activities 接口不返回子回复)
+        let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (idx, act) in comment_activities.iter().enumerate() {
+            if let Some(cid) = act["comment"]["id"].as_u64() {
+                let http = self.http.clone();
+                let sem = semaphore.clone();
+                let detail_path = format!(
+                    "/rest/api/1.0/projects/{}/repos/{}/pull-requests/{}/comments/{}",
+                    urlencoding::encode(&project),
+                    urlencoding::encode(&repo),
+                    urlencoding::encode(&pr_id),
+                    cid
+                );
+                join_set.spawn(async move {
+                    let _permit = sem.acquire().await;
+                    let res = http.get(&detail_path).await;
+                    (idx, res)
+                });
+            }
+        }
+
+        let mut fetched_details: Vec<Option<Value>> = vec![None; comment_activities.len()];
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((idx, Ok(detail))) = joined {
+                fetched_details[idx] = Some(detail);
+            }
+        }
+
+        let mut total_comments_count = 0usize;
+        let comments: Vec<Value> = comment_activities
+            .iter()
+            .enumerate()
+            .map(|(idx, act)| {
+                let root = fetched_details[idx].as_ref().unwrap_or(&act["comment"]);
+                let (node, count) = format_comment_tree(root, Some(&act["commentAnchor"]));
+                total_comments_count += count;
+                node
             })
-            .unwrap_or_default();
+            .collect();
 
         Ok(json!({
             "pr_id": pr_id,
             "project": project,
             "repo": repo,
             "comments_count": comments.len(),
+            "total_comments_count": total_comments_count,
             "comments": comments,
         }))
     }
@@ -527,6 +571,10 @@ impl Bitbucket {
 
         let comment_text = a.get_text()?;
         let mut body = json!({ "text": comment_text });
+
+        if let Some(parent_id) = a.parent {
+            body["parent"] = json!({ "id": parent_id });
+        }
 
         if let Some(ref file_path) = a.file {
             let mut anchor = serde_json::Map::new();
@@ -701,6 +749,61 @@ impl Bitbucket {
         }))
     }
 
+    /// PUT/DELETE /rest/comment-likes/latest/projects/{p}/repos/{r}/pull-requests/{id}/comments/{commentId}/reactions/{emoticon}
+    pub async fn react_pr_comment(&self, a: &CommentReactPrArgs) -> Result<Value, AppError> {
+        let (project, repo, pr_id) =
+            parse_bitbucket_pr(&a.id_or_url, a.project.as_deref(), a.repo.as_deref())?;
+        let emoticon = a.get_emoticon();
+        crate::utils::ensure_clean_id("emoticon", &emoticon)?;
+
+        let path = format!(
+            "/rest/comment-likes/latest/projects/{}/repos/{}/pull-requests/{}/comments/{}/reactions/{}",
+            urlencoding::encode(&project),
+            urlencoding::encode(&repo),
+            urlencoding::encode(&pr_id),
+            a.comment_id,
+            urlencoding::encode(&emoticon)
+        );
+
+        let method = if a.remove { "DELETE" } else { "PUT" };
+        let target = format!(
+            "{}/{}/PR-{}/comment-{}/{}",
+            project, repo, pr_id, a.comment_id, emoticon
+        );
+
+        if self.policy.dry_run {
+            return Ok(crate::module::preview_json(
+                "bitbucket.comment-react",
+                method,
+                &path,
+                &target,
+                None,
+                None,
+            ));
+        }
+        crate::module::require_confirmed(&self.policy)?;
+
+        let raw = if a.remove {
+            self.http.delete(&path).await?
+        } else {
+            self.http.put_empty(&path).await?
+        };
+
+        if crate::module::is_replayed(&raw) {
+            return Ok(raw);
+        }
+
+        Ok(json!({
+            "status": "success",
+            "action": if a.remove { "removed" } else { "added" },
+            "emoticon": emoticon,
+            "comment_id": a.comment_id,
+            "pr_id": pr_id,
+            "project": project,
+            "repo": repo,
+        }))
+    }
+
     /// GET /rest/api/1.0/users?filter={query}&limit={limit}
     pub async fn search_users(&self, query: &str, limit: u32) -> Result<Value, AppError> {
         let limit_str = limit.to_string();
@@ -855,6 +958,39 @@ impl Bitbucket {
             "approved_status": raw["status"].as_str().unwrap_or("APPROVED"),
         }))
     }
+}
+
+/// 递归展开 Bitbucket PR 评论及其嵌套子回复树，返回 `(格式化后的评论节点, 该子树评论总数)`
+fn format_comment_tree(c: &Value, anchor: Option<&Value>) -> (Value, usize) {
+    let mut total = 1usize;
+    let replies: Vec<Value> = c["comments"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|reply| {
+                    let (node, count) = format_comment_tree(reply, None);
+                    total += count;
+                    node
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut obj = json!({
+        "id": c["id"],
+        "version": c["version"],
+        "author": c["author"]["displayName"],
+        "text": c["text"],
+        "created": c["createdDate"],
+        "replies": replies,
+    });
+
+    if let Some(a) = anchor {
+        obj["file_path"] = json!(a["path"].as_str());
+        obj["line"] = a["line"].clone();
+    }
+
+    (obj, total)
 }
 
 /// 从 Bitbucket PR API 响应 (包含 values 数组) 提取规范化的 PR 列表

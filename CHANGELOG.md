@@ -9,6 +9,21 @@ Changelog starts at v0.3.0; earlier v0.2.x history is not recorded here.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-02
+
+Bitbucket PR full comment discussion tree, comment replies (`--parent`), and emoji reactions (`comment-react-pr`).
+
+### Added
+
+- **Bitbucket PR Comment Replies (`comment-pr --parent`)**: support replying directly to an existing comment via `--parent <comment_id>` (aliases `--reply-to`, `--parent-id`).
+- **Bitbucket PR Comment Reactions (`comment-react-pr`)**: add or remove emoji reactions (e.g. `thumbsup`, `heart`, `smile`, `--remove`) via `/rest/comment-likes/latest/.../reactions/{emoticon}` (aliases `comment-reaction`, `comment-react`).
+- **Total Comment Count**: `bitbucket comments-pr` now returns `total_comments_count` alongside `comments_count` and nested `replies` arrays.
+
+### Fixed
+
+- **Bitbucket PR Nested Replies Missing in `comments-pr`**: paginated `/activities` and concurrently fetched `GET /comments/{cid}` (bounded concurrency) to recursively expand nested comment replies that `/activities` omits.
+- **Accurate `comments-pr` Help Text**: updated CLI and reference docs to accurately reflect the full comment discussion tree (top-level comments + nested replies).
+
 ## [0.6.1] - 2026-11-20
 
 Bitbucket Server / Data Center user mention syntax fix (`@"username"`).

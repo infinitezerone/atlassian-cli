@@ -40,6 +40,7 @@ impl AtlassianModule for Bitbucket {
             BitbucketActions::CommentPr(a) => self.add_pr_comment(&a).await,
             BitbucketActions::CommentUpdatePr(a) => self.update_pr_comment(&a).await,
             BitbucketActions::CommentDeletePr(a) => self.delete_pr_comment(&a).await,
+            BitbucketActions::CommentReactPr(a) => self.react_pr_comment(&a).await,
             BitbucketActions::ApprovePr(a) => self.approve_pr(&a).await,
             BitbucketActions::User { query, limit } => self.search_users(&query, limit).await,
         }

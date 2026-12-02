@@ -37,7 +37,7 @@ atlassian-cli bitbucket diff-pr 100 --file "src/main/java/App.java"
 # View PR code diff with line budget limit & pagination
 atlassian-cli bitbucket diff-pr 100 --max-lines 500 --offset 0
 
-# View PR comment tree & discussions
+# View PR full comment discussion tree (top-level comments + nested replies)
 atlassian-cli bitbucket comments-pr 100
 ```
 
@@ -54,7 +54,16 @@ atlassian-cli bitbucket comment-pr 100 --text "LGTM, overall architecture is cle
 atlassian-cli bitbucket comment-pr 100 \
   --text "Consider adding null-check here to prevent NullPointerException" \
   --file "src/main/java/App.java" \
-  --line 42
+  --line 42 \
+  --confirm
+
+# Reply to an existing comment (--parent <comment_id>)
+atlassian-cli bitbucket comment-pr 100 --parent 10001 --text "Fixed in latest commit." --confirm
+
+# Add or remove emoji reaction on a PR comment (default emoticon: thumbsup)
+atlassian-cli bitbucket comment-react-pr 100 10001 --confirm
+atlassian-cli bitbucket comment-react-pr 100 10001 heart --confirm
+atlassian-cli bitbucket comment-react-pr 100 10001 thumbsup --remove --confirm
 
 # Approve Pull Request
 atlassian-cli bitbucket approve-pr 100 --confirm

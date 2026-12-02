@@ -50,6 +50,9 @@ pub struct CommentPrArgs {
     /// 目标文件视角 (默认 TO 表示修改后的目标文件，FROM 表示修改前)
     #[arg(long, default_value = "TO")]
     pub file_type: String,
+    /// 回复指定评论的父评论 ID (传入后将作为该评论的嵌套子回复发布)
+    #[arg(long, alias = "reply-to", alias = "parent-id")]
+    pub parent: Option<u64>,
 }
 
 impl CommentPrArgs {
@@ -207,6 +210,42 @@ pub struct UpdatePrArgs {
     pub reviewers: Option<String>,
 }
 
+#[derive(Args)]
+pub struct CommentReactPrArgs {
+    /// Bitbucket Project 名 (若传入完整 PR 网页 URL 则自动从 URL 解析)
+    #[arg(long, short = 'p', alias = "proj")]
+    pub project: Option<String>,
+    /// Bitbucket Repo 名 (若传入完整 PR 网页 URL 则自动从 URL 解析)
+    #[arg(long, short = 'r', alias = "repository")]
+    pub repo: Option<String>,
+    /// PR ID 或完整 PR 网页 URL (例如 2420 或网页链接)
+    pub id_or_url: String,
+    /// 评论 ID (通过 bitbucket comments-pr 获取)
+    pub comment_id: u64,
+    /// Reaction 表情名称 (位置参数，如 thumbsup / heart / smile / laughing，默认 thumbsup)
+    #[arg(value_name = "EMOTICON")]
+    pub emoticon_pos: Option<String>,
+    /// Reaction 表情名称 (命名参数，别名 --emoji, -e)
+    #[arg(long, short = 'e', alias = "emoji")]
+    pub emoticon: Option<String>,
+    /// 取消/移除该 Reaction 表态 (默认 false 表示添加表态)
+    #[arg(long, alias = "delete")]
+    pub remove: bool,
+}
+
+impl CommentReactPrArgs {
+    pub fn get_emoticon(&self) -> String {
+        self.emoticon
+            .as_deref()
+            .or(self.emoticon_pos.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("thumbsup")
+            .trim_matches(':')
+            .to_string()
+    }
+}
+
 /// Bitbucket 模块的 CLI 子命令
 #[derive(Subcommand)]
 pub enum BitbucketActions {
@@ -221,7 +260,7 @@ pub enum BitbucketActions {
     GetPr(GetPrArgs),
     /// 查看 PR 代码修改差异与变动文件 (支持 --stat 概览、--file 单文件查看与 --max-lines 截断)
     DiffPr(DiffPrArgs),
-    /// 查看 PR 的评论讨论树与活动记录 (支持直接传入网页 URL)
+    /// 查看 PR 的完整评论讨论树（含顶层评论与逐层嵌套回复，支持直接传入网页 URL）
     CommentsPr(GetPrArgs),
     /// 在 PR 上发表评论 (支持直接传入网页 URL)
     CommentPr(CommentPrArgs),
@@ -231,6 +270,9 @@ pub enum BitbucketActions {
     /// 删除 PR 上的已有评论 (需先通过 bitbucket comments-pr 获取 comment_id，支持直接传入网页 URL)
     #[command(alias = "comment-delete")]
     CommentDeletePr(CommentDeletePrArgs),
+    /// 对 PR 上的已有评论添加或取消 Emoji Reaction 表态 (如 thumbsup / heart，支持直接传入网页 URL)
+    #[command(alias = "comment-reaction", alias = "comment-react")]
+    CommentReactPr(CommentReactPrArgs),
     /// 批准/同意 PR (Approve Pull Request，支持直接传入网页 URL)
     ApprovePr(GetPrArgs),
     /// 按姓名或邮箱模糊搜索同事 (返回 displayName, email 与防误触 @ 语法 mention_syntax)
